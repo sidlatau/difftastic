@@ -11,6 +11,14 @@ use crate::lines::MaxLine;
 use crate::parse::syntax::{self, MatchedPos, StringKind};
 use crate::summary::{DiffResult, FileContent, FileFormat};
 
+/// Whether `DFT_JSON_ALL_TOKENS=yes` asks for every line of both files with all
+/// of its tokens, unchanged ones included, rather than only the novel tokens
+/// of the lines that have some. A host that draws the diff itself (syntax
+/// colours on unchanged code too) reads this.
+fn all_tokens() -> bool {
+    std::env::var("DFT_JSON_ALL_TOKENS").is_ok_and(|v| v == "yes")
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Status {
@@ -82,14 +90,15 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                     );
                 }
 
-                if lhs_src.is_empty() {
+                let all_tokens = all_tokens();
+                if lhs_src.is_empty() && !all_tokens {
                     return File::with_status(
                         &summary.file_format,
                         &summary.display_path,
                         Status::Created,
                     );
                 }
-                if rhs_src.is_empty() {
+                if rhs_src.is_empty() && !all_tokens {
                     return File::with_status(
                         &summary.file_format,
                         &summary.display_path,
@@ -115,6 +124,45 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                     .iter()
                     .map(|(lhs, rhs)| (lhs.map(|l| l.0), rhs.map(|l| l.0)))
                     .collect();
+
+                if all_tokens {
+                    let mut lines = Vec::with_capacity(matched_lines.len());
+                    for (lhs_line_num, rhs_line_num) in &matched_lines {
+                        let mut line =
+                            Line::new(lhs_line_num.map(|l| l.0), rhs_line_num.map(|l| l.0));
+                        if let Some(line_num) = lhs_line_num {
+                            add_changes_to_side(
+                                line.lhs.as_mut().unwrap(),
+                                *line_num,
+                                &lhs_lines,
+                                &summary.lhs_positions,
+                                true,
+                            );
+                        }
+                        if let Some(line_num) = rhs_line_num {
+                            add_changes_to_side(
+                                line.rhs.as_mut().unwrap(),
+                                *line_num,
+                                &rhs_lines,
+                                &summary.rhs_positions,
+                                true,
+                            );
+                        }
+                        lines.push(line);
+                    }
+                    let mut file = File::with_sections(
+                        &summary.file_format,
+                        &summary.display_path,
+                        aligned_lines,
+                        vec![lines],
+                    );
+                    if lhs_src.is_empty() {
+                        file.status = Status::Created;
+                    } else if rhs_src.is_empty() {
+                        file.status = Status::Deleted;
+                    }
+                    return file;
+                }
 
                 let mut matched_lines = &matched_lines[..];
 
@@ -146,6 +194,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                                 *line_num,
                                 &lhs_lines,
                                 &summary.lhs_positions,
+                                false,
                             );
                         }
                         if let Some(line_num) = rhs_line_num {
@@ -154,6 +203,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                                 *line_num,
                                 &rhs_lines,
                                 &summary.rhs_positions,
+                                false,
                             );
                         }
                     }
@@ -249,6 +299,35 @@ struct Change<'c> {
     end: u32,
     content: &'c str,
     highlight: Highlight,
+    #[serde(rename = "match")]
+    match_kind: Match,
+}
+
+/// How a token matched: in a string or comment that changed in part, the
+/// words that changed are `novel_word` and the rest
+/// `unchanged_part_of_novel_item`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Match {
+    Unchanged,
+    Ignored,
+    Novel,
+    NovelWord,
+    UnchangedPartOfNovelItem,
+}
+
+impl Match {
+    fn from_match(kind: &syntax::MatchKind) -> Self {
+        use syntax::MatchKind;
+
+        match kind {
+            MatchKind::UnchangedToken { .. } => Self::Unchanged,
+            MatchKind::Ignored { .. } => Self::Ignored,
+            MatchKind::Novel { .. } => Self::Novel,
+            MatchKind::NovelWord { .. } => Self::NovelWord,
+            MatchKind::UnchangedPartOfNovelItem { .. } => Self::UnchangedPartOfNovelItem,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -318,24 +397,30 @@ fn add_changes_to_side<'s>(
     line_num: LineNumber,
     src_lines: &[&'s str],
     all_matches: &[MatchedPos],
+    unchanged_too: bool,
 ) {
     let src_line = src_lines[line_num.0 as usize];
 
-    let matches = matches_for_line(all_matches, line_num);
+    let matches = matches_for_line(all_matches, line_num, unchanged_too);
     for m in matches {
         side.changes.push(Change {
             start: m.pos.start_col,
             end: m.pos.end_col,
             content: &src_line[(m.pos.start_col as usize)..(m.pos.end_col as usize)],
             highlight: Highlight::from_match(&m.kind),
+            match_kind: Match::from_match(&m.kind),
         })
     }
 }
 
-fn matches_for_line(matches: &[MatchedPos], line_num: LineNumber) -> Vec<&MatchedPos> {
+fn matches_for_line(
+    matches: &[MatchedPos],
+    line_num: LineNumber,
+    unchanged_too: bool,
+) -> Vec<&MatchedPos> {
     matches
         .iter()
         .filter(|m| m.pos.line == line_num)
-        .filter(|m| m.kind.is_novel())
+        .filter(|m| unchanged_too || m.kind.is_novel())
         .collect()
 }
