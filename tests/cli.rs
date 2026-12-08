@@ -50,6 +50,36 @@ fn inline() {
 }
 
 #[test]
+fn json_all_tokens_lists_unchanged_lines_and_tokens() {
+    let mut cmd = get_base_command();
+
+    cmd.env("DFT_UNSTABLE", "yes")
+        .env("DFT_JSON_ALL_TOKENS", "yes")
+        .arg("--display=json")
+        .arg("sample_files/simple_1.js")
+        .arg("sample_files/simple_2.js");
+    let predicate_fn = predicate::str::contains(
+        r#"{"start":12,"end":25,"content":"'hello world'","highlight":"string","match":"unchanged"}"#,
+    )
+    .and(predicate::str::contains(r#""match":"novel""#));
+    cmd.assert().success().stdout(predicate_fn);
+}
+
+#[test]
+fn json_lists_only_novel_tokens_without_all_tokens() {
+    let mut cmd = get_base_command();
+
+    cmd.env("DFT_UNSTABLE", "yes")
+        .arg("--display=json")
+        .arg("sample_files/simple_1.js")
+        .arg("sample_files/simple_2.js");
+    let predicate_fn = predicate::str::contains(r#""match":"unchanged""#)
+        .not()
+        .and(predicate::str::contains(r#""match":"novel""#));
+    cmd.assert().success().stdout(predicate_fn);
+}
+
+#[test]
 fn binary_changed() {
     let mut cmd = get_base_command();
 
