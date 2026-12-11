@@ -15,10 +15,12 @@ use crate::parse::guess_language::{language_override_from_name, LanguageOverride
 use crate::version::VERSION;
 
 pub(crate) const DEFAULT_BYTE_LIMIT: usize = 1_000_000;
+
 // Chosen experimentally: this is sufficiently many for all the sample
 // files (the highest is slow_1.rs/slow_2.rs at 1.3M nodes), but
 // small enough to terminate in ~5 seconds like the test file in #306.
-pub(crate) const DEFAULT_GRAPH_LIMIT: usize = 3_000_000;
+pub(crate) const DEFAULT_GRAPH_LIMIT: usize = 2_000_000;
+
 pub(crate) const DEFAULT_PARSE_ERROR_LIMIT: usize = 0;
 
 pub(crate) const DEFAULT_TAB_WIDTH: usize = 4;
@@ -1043,6 +1045,20 @@ fn detect_terminal_width() -> usize {
     if let Some((terminal_size::Width(columns), _)) = terminal_size::terminal_size() {
         if columns > 0 {
             return columns.into();
+        }
+    }
+
+    // Check /dev/tty so we find the terminal width when all of stdin,
+    // stdout and stderr are redirected. This is common when using
+    // difft with jj.
+    //
+    // See also https://github.com/eminence/terminal-size/issues/84.
+    #[cfg(unix)]
+    if let Ok(dev_tty_fd) = std::fs::File::open("/dev/tty") {
+        if let Some((columns, _)) = terminal_size::terminal_size_of(dev_tty_fd) {
+            if columns.0 > 0 {
+                return columns.0.into();
+            }
         }
     }
 
